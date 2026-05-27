@@ -1,0 +1,89 @@
+# ============================================================================
+# ANBAY Servicios — .gitignore
+# ============================================================================
+
+# Dependencies
+node_modules/
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# Next.js
+.next/
+/out/
+
+# Production
+/build
+
+# Environment Variables (SECRETAS — nunca al repo)
+.env
+.env.local
+.env.production
+.env.test
+# Permitir .env.example para documentación
+!.env.example
+
+# Database
+db/*.db
+db/*.db-journal
+db/*.db-wal
+
+# Logs
+*.log
+dev.log
+dev.out.log
+server.log
+ws-service.log
+
+# Testing
+/coverage
+test/
+prompt/
+
+# Misc
+.DS_Store
+*.pem
+*.tsbuildinfo
+next-env.d.ts
+local-*
+
+# Vercel
+.vercel
+
+# Claude / Z-AI config
+.claude
+.z-ai-config
+
+# Skills (agent environment, not project code)
+/skills/
+
+# Projects plugin cache
+.projects/cache
+.projects/vault
+.projects/state.test.json
+.projects/state.local.test.json
+
+# Z-Scripts (sandbox internal)
+.zscripts/
+
+# Download (temp files)
+/download/
+
+# Stripe CLI binary
+stripe
+
+# Worklog (dev artifact)
+worklog.md
+
+# TODO (dev artifact)
+TODO
+
+# Caddyfile (local sandbox config)
+Caddyfile
+
+# Notification service logs
+ws-service.log

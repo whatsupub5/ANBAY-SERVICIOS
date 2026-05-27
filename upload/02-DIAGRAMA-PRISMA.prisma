@@ -1,0 +1,588 @@
+// FILE: prisma/schema.prisma
+// Descripción: Esquema completo de base de datos para plataforma de servicios
+// Database: PostgreSQL 15+ con extensión PostGIS 3.3+
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  CLIENT         // Usuario que solicita servicios
+  FREELANCER     // Profesional que ofrece servicios
+  CORPORATE      // Empresa/negocio que publica vacantes
+  ADMIN          // Administrador de plataforma
+}
+
+enum KYCStatus {
+  PENDING        // En espera de verificación
+  VERIFIED       // Verificado exitosamente
+  REJECTED       // Rechazado
+  SUSPENDED      // Suspendido por problemas
+}
+
+enum AvailabilityStatus {
+  AVAILABLE      // Disponible para recibir solicitudes
+  BUSY           // Actualmente ocupado
+  OFFLINE        // No disponible
+}
+
+enum TicketStatus {
+  OPEN           // Abierto para recibir cotizaciones
+  IN_PROGRESS    // Aceptó una cotización
+  COMPLETED      // Servicio completado
+  CANCELLED      // Cancelado
+}
+
+enum UrgencyLevel {
+  LOW            // Flexible en tiempo
+  MEDIUM         // Normal
+  HIGH           // Pronto
+  URGENT         // ASAP
+}
+
+enum QuotationStatus {
+  SENT           // Enviada, en espera de respuesta
+  ACCEPTED       // Cliente aceptó
+  REJECTED       // Cliente rechazó
+  EXPIRED        // Expiró (24h)
+}
+
+enum TransactionStatus {
+  ESCROW         // Fondos retenidos en plataforma
+  RELEASED       // Liberados al freelancer
+  REFUNDED       // Reembolsados al cliente
+  DISPUTED       // En disputa
+}
+
+enum TransactionType {
+  PURCHASE       // Compra de créditos
+  SPEND          // Gasto de créditos (cotización)
+  REFUND         // Reembolso de créditos
+  BONUS          // Créditos bonificados
+}
+
+enum ChatType {
+  ONE_TO_ONE     // Conversación entre dos personas
+  GROUP          // Grupo (futuro)
+}
+
+// ============================================================================
+// CORE USERS
+// ============================================================================
+
+model User {
+  id                      String                  @id @default(cuid())
+  email                   String                  @unique
+  phone                   String                  @unique
+  passwordHash            String
+  
+  // Perfil básico
+  role                    UserRole
+  firstName               String
+  lastName                String
+  profilePhotoUrl         String?
+  bio                     String?
+  
+  // Geolocalización (PostGIS)
+  // Almacenado como POINT(longitude latitude) en formato WKT
+  latitude                Float?
+  longitude               Float?
+  
+  // KYC/Verificación
+  kycStatus               KYCStatus               @default(PENDING)
+  kycVerifiedAt           DateTime?
+  kycVerification         KYCVerification?
+  
+  // Créditos y reputación
+  creditBalance           Int                     @default(0)
+  reputationScore         Float                   @default(0)  // 0-5 estrellas
+  totalJobsCompleted      Int                     @default(0)
+  
+  // Freelancer específico
+  freelancerProfile       FreelancerProfile?
+  
+  // Cliente/Corporativo
+  corporateProfile        CorporateProfile?
+  
+  // Relaciones
+  createdTickets          ServiceTicket[]         @relation("ClientTickets")
+  sentQuotations          Quotation[]             @relation("FreelancerQuotations")
+  clientTransactions      Transaction[]           @relation("ClientTransactions")
+  freelancerTransactions  Transaction[]           @relation("FreelancerTransactions")
+  sentMessages            ChatMessage[]           @relation("SenderMessages")
+  receivedMessages        ChatMessage[]           @relation("ReceiverMessages")
+  givenReviews            Review[]                @relation("ReviewerReviews")
+  receivedReviews         Review[]                @relation("RevieweeReviews")
+  creditTransactions      CreditTransaction[]
+  
+  // Auditoría
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+  isActive                Boolean                 @default(true)
+  
+  // Índices
+  @@index([role])
+  @@index([kycStatus])
+  @@index([email])
+  @@index([phone])
+  @@unique([email, phone])
+}
+
+// ============================================================================
+// KYC VERIFICATION
+// ============================================================================
+
+model KYCVerification {
+  id                        String  @id @default(cuid())
+  userId                    String  @unique
+  user                      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Documento
+  documentType              String  // 'CEDULA', 'PASSPORT'
+  documentNumber            String
+  documentPhotoUrl          String
+  
+  // Biometría
+  selfiePhotoUrl            String
+  ocrExtractedData          Json?   // Datos extraídos por OCR
+  livenessScore             Float?  // 0-1 (probabilidad de que sea persona viva)
+  biometricMatchPercentage  Float?  // 0-100 (coincidencia rostro vs documento)
+  
+  // Estado
+  verificationStatus        String  @default("PENDING") // PENDING, APPROVED, REJECTED
+  rejectionReason           String?
+  verifiedAt                DateTime?
+  
+  // Auditoría
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  
+  @@unique([userId, documentNumber])
+  @@index([verificationStatus])
+}
+
+// ============================================================================
+// FREELANCER PROFILES
+// ============================================================================
+
+model FreelancerProfile {
+  id                    String  @id @default(cuid())
+  userId                String  @unique
+  user                  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Habilidades y tarifa
+  skills                String[] // ['Plomería', 'Electricidad', 'Reparación Electrodomésticos']
+  hourlyRate            Decimal?
+  certifications        String[]
+  portfolioVideos       String[] // URLs de videos de trabajos previos
+  
+  // Disponibilidad
+  availabilityStatus    AvailabilityStatus @default(OFFLINE)
+  serviceRadiusKm       Int @default(10)
+  responseTimeMinutes   Int? // Tiempo promedio de respuesta en minutos
+  
+  // Estadísticas
+  totalJobsCompleted    Int @default(0)
+  averageRating         Float @default(0)
+  
+  // Auditoría
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  
+  @@index([availabilityStatus])
+  @@index([serviceRadiusKm])
+}
+
+// ============================================================================
+// CORPORATE PROFILES
+// ============================================================================
+
+model CorporateProfile {
+  id                    String  @id @default(cuid())
+  userId                String  @unique
+  user                  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Datos corporativos
+  companyName           String
+  registrationNumber    String
+  businessType          String
+  website               String?
+  
+  // Ubicación principal
+  mainLocation          String
+  
+  // Auditoría
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+// ============================================================================
+// SERVICE TICKETS (Marketplace Inverso - CORE)
+// ============================================================================
+
+model ServiceTicket {
+  id                    String  @id @default(cuid())
+  clientId              String
+  client                User    @relation("ClientTickets", fields: [clientId], references: [id], onDelete: Cascade)
+  
+  // Descripción del servicio
+  title                 String
+  description           String
+  category              String  // 'Plomería', 'Electricidad', etc
+  
+  // Geolocalización (PostGIS)
+  latitude              Float
+  longitude             Float
+  locationAddress       String
+  
+  // Presupuesto y urgencia
+  budgetMin             Decimal?
+  budgetMax             Decimal?
+  urgencyLevel          UrgencyLevel @default(MEDIUM)
+  preferredDate         DateTime?
+  
+  // Multimedia
+  videoUrl              String? // Video de max 10s (S3 URL)
+  
+  // Control de cotizaciones
+  quotationLimit        Int @default(5) // Máximo de cotizaciones permitidas
+  quotationCount        Int @default(0) // Contador actual
+  
+  // Estado
+  status                TicketStatus @default(OPEN)
+  
+  // Relaciones
+  quotations            Quotation[]
+  transactions          Transaction[]
+  chatMessages          ChatMessage[]
+  reviews               Review[]
+  
+  // Auditoría
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  completedAt           DateTime?
+  
+  @@index([clientId])
+  @@index([status])
+  @@index([category])
+  @@index([createdAt])
+  @@index([urgencyLevel])
+}
+
+// ============================================================================
+// QUOTATIONS (Cotizaciones)
+// ============================================================================
+
+model Quotation {
+  id                    String  @id @default(cuid())
+  ticketId              String
+  ticket                ServiceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  freelancerId          String
+  freelancer            User    @relation("FreelancerQuotations", fields: [freelancerId], references: [id], onDelete: Cascade)
+  
+  // Detalles de la cotización
+  proposedPrice         Decimal
+  estimatedDurationHours Int?
+  description           String?
+  attachments           String[] // URLs de archivos adjuntos
+  
+  // Estado
+  status                QuotationStatus @default(SENT)
+  acceptedAt            DateTime?
+  
+  // Validez
+  createdAt             DateTime @default(now())
+  expiresAt             DateTime @default(dbgenerated("now() + interval '24 hours'"))
+  
+  // Relaciones
+  transaction           Transaction?
+  
+  // Índices y restricciones
+  @@index([ticketId])
+  @@index([freelancerId])
+  @@index([status])
+  @@unique([ticketId, freelancerId]) // Un técnico, una cotización por ticket
+}
+
+// ============================================================================
+// TRANSACTIONS (Transacciones en Escrow)
+// ============================================================================
+
+model Transaction {
+  id                        String  @id @default(cuid())
+  ticketId                  String
+  ticket                    ServiceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  quotationId               String  @unique
+  quotation                 Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  
+  clientId                  String
+  client                    User    @relation("ClientTransactions", fields: [clientId], references: [id])
+  
+  freelancerId              String
+  freelancer                User    @relation("FreelancerTransactions", fields: [freelancerId], references: [id])
+  
+  // Monto
+  amount                    Decimal
+  platformFeePercentage     Float @default(0.15) // 15%
+  freelancerAmount          Decimal // Monto después de comisión
+  
+  // Método de pago
+  paymentMethod             String? // 'CREDIT_CARD', 'WALLET', 'BANK'
+  stripePaymentIntentId     String?
+  
+  // Estado
+  status                    TransactionStatus @default(ESCROW)
+  releasedAt                DateTime?
+  
+  // Disputa
+  disputeReason             String?
+  disputeCreatedAt          DateTime?
+  
+  // Relaciones
+  reviews                   Review[]
+  
+  // Auditoría
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  
+  @@index([clientId])
+  @@index([freelancerId])
+  @@index([status])
+  @@index([ticketId])
+}
+
+// ============================================================================
+// CHAT MESSAGES
+// ============================================================================
+
+model ChatMessage {
+  id                    String  @id @default(cuid())
+  ticketId              String
+  ticket                ServiceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  senderId              String
+  sender                User    @relation("SenderMessages", fields: [senderId], references: [id])
+  
+  receiverId            String
+  receiver              User    @relation("ReceiverMessages", fields: [receiverId], references: [id])
+  
+  // Contenido
+  content               String
+  attachmentUrl         String? // Foto, documento, etc
+  
+  // Estado de lectura
+  isRead                Boolean @default(false)
+  readAt                DateTime?
+  
+  // Auditoría
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  
+  @@index([ticketId])
+  @@index([senderId])
+  @@index([receiverId])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// REVIEWS & RATINGS
+// ============================================================================
+
+model Review {
+  id                      String  @id @default(cuid())
+  
+  // Referencia a transacción
+  transactionId           String
+  transaction             Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  
+  ticketId                String
+  ticket                  ServiceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  
+  // Quién revisa a quién
+  reviewerId              String
+  reviewer                User    @relation("ReviewerReviews", fields: [reviewerId], references: [id])
+  
+  revieweeId              String
+  reviewee                User    @relation("RevieweeReviews", fields: [revieweeId], references: [id])
+  
+  // Calificación
+  rating                  Int     // 1-5 estrellas
+  comment                 String?
+  isVerifiedTransaction   Boolean @default(true)
+  
+  // Auditoría
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+  
+  @@index([revieweeId])
+  @@index([transactionId])
+  @@index([reviewerId])
+}
+
+// ============================================================================
+// CREDIT TRANSACTIONS (Economía de Créditos)
+// ============================================================================
+
+model CreditTransaction {
+  id                      String  @id @default(cuid())
+  userId                  String
+  user                    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Tipo de transacción
+  transactionType         TransactionType
+  amount                  Int     // Cantidad de créditos
+  description             String?
+  
+  // Referencia a cotización (si aplica)
+  relatedQuotationId      String?
+  
+  // Saldo antes/después
+  balanceBefore           Int?
+  balanceAfter            Int?
+  
+  // Auditoría
+  createdAt               DateTime @default(now())
+  
+  @@index([userId])
+  @@index([transactionType])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// SYSTEM & ADMIN
+// ============================================================================
+
+model SystemConfig {
+  id                      String  @id @default(cuid())
+  key                     String  @unique
+  value                   String
+  description             String?
+  updatedAt               DateTime @updatedAt
+}
+
+model AuditLog {
+  id                      String  @id @default(cuid())
+  userId                  String?
+  action                  String  // 'CREATE', 'UPDATE', 'DELETE', 'LOGIN', etc
+  entityType              String  // 'USER', 'TICKET', 'TRANSACTION', etc
+  entityId                String
+  changes                 Json?   // Cambios realizados
+  ipAddress               String?
+  userAgent               String?
+  createdAt               DateTime @default(now())
+  
+  @@index([userId])
+  @@index([action])
+  @@index([entityType])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// MIGRATIONS SQL
+// ============================================================================
+/*
+
+-- Crear extensiones PostGIS
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS postgis_topology;
+
+-- Crear índices PostGIS para geolocalización
+CREATE INDEX idx_service_tickets_location 
+  ON "ServiceTicket" USING gist (
+    st_geomfromtext(concat('POINT(' || "longitude" || ' ' || "latitude" || ')'), 4326)
+  );
+
+CREATE INDEX idx_users_location 
+  ON "User" USING gist (
+    st_geomfromtext(concat('POINT(' || "longitude" || ' ' || "latitude" || ')'), 4326)
+  ) WHERE "latitude" IS NOT NULL AND "longitude" IS NOT NULL;
+
+-- Crear índices adicionales para performance
+CREATE INDEX idx_tickets_quotation_count ON "ServiceTicket"("quotationCount", "status");
+CREATE INDEX idx_quotations_expires_at ON "Quotation"("expiresAt");
+CREATE INDEX idx_transactions_created_at ON "Transaction"("createdAt" DESC);
+CREATE INDEX idx_chat_ticket_sender ON "ChatMessage"("ticketId", "senderId");
+
+-- View: Tickets abiertos por categoría
+CREATE VIEW v_open_tickets_by_category AS
+SELECT 
+  category,
+  COUNT(*) as open_count,
+  AVG(EXTRACT(EPOCH FROM (now() - "createdAt")) / 3600)::int as avg_age_hours
+FROM "ServiceTicket"
+WHERE status = 'OPEN'
+GROUP BY category;
+
+-- View: Top freelancers por rating
+CREATE VIEW v_top_freelancers AS
+SELECT 
+  u."id",
+  u."firstName",
+  u."lastName",
+  fp."reputationScore",
+  fp."totalJobsCompleted",
+  u."reputationScore" as user_reputation,
+  COUNT(r."id") as total_reviews
+FROM "User" u
+LEFT JOIN "FreelancerProfile" fp ON u."id" = fp."userId"
+LEFT JOIN "Review" r ON u."id" = r."revieweeId"
+WHERE u."role" = 'FREELANCER'
+  AND u."kycStatus" = 'VERIFIED'
+  AND fp."availabilityStatus" != 'OFFLINE'
+GROUP BY u."id", u."firstName", u."lastName", fp."reputationScore", fp."totalJobsCompleted", u."reputationScore"
+ORDER BY u."reputationScore" DESC;
+
+*/
+
+// ============================================================================
+// NOTAS DE IMPLEMENTACIÓN
+// ============================================================================
+/*
+
+1. GEOLOCALIZACIÓN CON PostGIS:
+   - Almacenar latitude/longitude como FLOAT separados por simplificar
+   - En queries, usar ST_Distance() para calcular distancias
+   - Ejemplo: SELECT * FROM users WHERE ST_DWithin(
+       ST_GeomFromText('POINT(long lat)', 4326),
+       ST_GeomFromText('POINT(' || longitude || ' ' || latitude || ')', 4326),
+       10000  -- 10 km en metros
+     )
+
+2. ENCRIPTACIÓN:
+   - Contraseñas: bcrypt (costo 12) en auth service
+   - Documentos KYC: AES-256 antes de guardar en S3
+   - Datos sensibles: Usar @HideField en DTOs
+
+3. ÍNDICES CRÍTICOS:
+   - Todas las FK tienen índices automáticos
+   - Las búsquedas frecuentes (status, createdAt) tienen índices explícitos
+   - PostGIS necesita índices GIST para queries espaciales
+
+4. CASCADA Y BORRADO:
+   - onDelete: Cascade en relaciones críticas (tickets → quotations)
+   - onDelete: SetNull en relaciones opcionales
+
+5. AUDITORÍA:
+   - AuditLog captura cambios críticos
+   - SystemConfig almacena configuración dinámica
+   - Timestamp de creación/actualización en todas las entidades
+
+6. PERFORMANCE:
+   - Índices en campos de búsqueda frecuente
+   - Desnormalización controlada (quotationCount en tickets)
+   - Vistas materializadas para reportes complejos (futura)
+
+*/
+

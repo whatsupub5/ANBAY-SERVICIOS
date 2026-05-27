@@ -1,0 +1,164 @@
+// ============================================================================
+// ANBAY Servicios — Firestore Security Rules
+// ============================================================================
+// Reglas de seguridad estrictas:
+//   - Lectura de documentos públicos: cualquiera autenticado
+//   - Escritura de documentos sensibles: solo Backend (service account)
+//   - Wallet: frontend SOLO lee, backend escribe
+//   - Escrow: immutable una vez creado
+//   - KYC: solo lectura para el frontend
+// ============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper Functions ────────────────────────────────────────────────────
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN';
+    }
+
+    // ─── Users ──────────────────────────────────────────────────────────────
+
+    match /users/{userId} {
+      // Cualquiera puede leer perfiles (para marketplace)
+      allow read: if isAuthenticated();
+
+      // Solo el backend puede crear usuarios (auth trigger)
+      allow create: if false;
+
+      // Solo el propio usuario puede actualizar sus datos básicos
+      // NO puede modificar: role, isVerified, kyc, stats, wallet
+      allow update: if isOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['name', 'displayName', 'avatarUrl', 'phone', 'location']);
+
+      // Subcolecciones
+      match /freelancerProfile/{profileId} {
+        allow read: if true; // Público para el marketplace
+        allow create: if isOwner(userId);
+        allow update: if isOwner(userId) &&
+          !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['rating', 'totalJobs', 'reviewCount', 'isVerified']);
+        allow delete: if false;
+      }
+
+      match /corporateProfile/{profileId} {
+        allow read: if true;
+        allow create: if isOwner(userId);
+        allow update: if isOwner(userId);
+        allow delete: if false;
+      }
+
+      // ─── Wallet: SOLO LECTURA desde frontend ──────────────────────────────
+      match /wallet/{walletId} {
+        allow read: if isOwner(userId);
+        allow create: if false; // Solo backend (auth trigger)
+        allow update: if false; // Solo backend (escrow/transactions triggers)
+        allow delete: if false;
+
+        // Subcolección de transacciones: total read-only
+        match /transactions/{txId} {
+          allow read: if isOwner(userId);
+          allow write: if false; // Solo backend
+        }
+      }
+
+      // ─── Notifications ────────────────────────────────────────────────────
+      match /notifications/{notifId} {
+        allow read: if isOwner(userId);
+        allow write: if false; // Solo backend (push service)
+      }
+    }
+
+    // ─── Services (Eje 1: ANBAY Freelance) ──────────────────────────────────
+
+    match /services/{serviceId} {
+      allow read: if true; // Público
+      allow create: if isAuthenticated(); // Cualquier usuario autenticado
+      allow update: if isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['title', 'description', 'category', 'subcategory', 'images', 'videoUrl', 
+                  'pricingType', 'price', 'status']);
+      allow delete: if false; // Soft delete via status = 'DELETED'
+    }
+
+    // ─── Jobs (Eje 2: ANBAY Jobs) ──────────────────────────────────────────
+
+    match /jobs/{jobId} {
+      allow read: if true; // Público
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if false;
+
+      // Postulaciones
+      match /applications/{appId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        allow update: if false; // Solo backend puede cambiar estado
+        allow delete: if false;
+      }
+    }
+
+    // ─── Requests (Eje 3: ANBAY Licitación) ────────────────────────────────
+
+    match /requests/{requestId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() &&
+        // El frontend solo puede actualizar ciertos campos
+        request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['title', 'description', 'category', 'urgency', 'mediaUrls', 
+                  'budgetMin', 'budgetMax', 'status', 'expiresAt']);
+      allow delete: if false;
+
+      // ─── Bids (Cotizaciones) ────────────────────────────────────────────
+      match /bids/{bidId} {
+        allow read: if isAuthenticated();
+        // Solo freelancers pueden crear cotizaciones
+        allow create: if isAuthenticated() && 
+          request.resource.data.freelancerId == request.auth.uid;
+        // Solo backend puede cambiar status (ACCEPT/REJECT)
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // ─── Chat ────────────────────────────────────────────────────────────
+      match /chat/{roomId} {
+        allow read: if isAuthenticated();
+        allow create: if false; // Solo backend
+        allow update: if false;
+        allow delete: if false;
+
+        // Mensajes: participantes pueden leer y escribir
+        match /messages/{msgId} {
+          allow read: if isAuthenticated();
+          allow create: if isAuthenticated() && 
+            request.resource.data.senderId == request.auth.uid;
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+    }
+
+    // ─── Escrows: IMMUTABLE (solo backend escribe) ──────────────────────────
+
+    match /escrows/{escrowId} {
+      allow read: if isAuthenticated(); // Participantes pueden ver
+      allow create: if false; // Solo backend
+      allow update: if false; // Solo backend (releaseEscrow trigger)
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "functions": [
+    {
+      "source": ".",
+      "codebase": "anbay-backend",
+      "runtime": "nodejs20",
+      "ignore": ["node_modules", "lib", "*.test.ts"],
+      "predeploy": ["npm run build"]
+    }
+  ],
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

@@ -1,0 +1,436 @@
+// ============================================================================
+// ServiConnect — Marketplace de Servicios y Empleo
+// Database Schema (SQLite + Haversine Geospatial)
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMERATIONS (via String constraints)
+// ============================================================================
+
+// User Roles: CLIENT | FREELANCE | CORPORATE
+// KYC Status: PENDING | IN_REVIEW | APPROVED | REJECTED
+// Ticket Status: OPEN | IN_PROGRESS | BIDDING_CLOSED | AWARDED | COMPLETED | CANCELLED
+// Bid Status: PENDING | ACCEPTED | REJECTED
+// Escrow Status: PENDING | HELD | RELEASED | REFUNDED
+// Transaction Type: CREDIT_PURCHASE | BID_PLACED | SERVICE_PAYMENT | REFUND | BONUS
+// Payment Flow: CREDIT_PURCHASE | ESCROW_HOLD | ESCROW_RELEASE
+// Payment Status: PENDING | PROCESSING | SUCCEEDED | FAILED | CANCELED
+// Escrow Status: PENDING | HELD | RELEASED | REFUNDED
+
+// ============================================================================
+// MODULE A: Users & Authentication
+// ============================================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  password      String    @default("")
+  name          String
+  phone         String?
+  avatarUrl     String?
+  role          String    @default("CLIENT") // CLIENT | FREELANCE | CORPORATE
+  isVerified    Boolean   @default(false)
+  isActive      Boolean   @default(true)
+  firebaseUid   String?   @unique // Firebase Auth UID (for Google Sign-in)
+  authProvider  String?   // EMAIL | GOOGLE
+  latitude      Float?    // Geolocation for geospatial queries
+  longitude     Float?
+  locationName  String?   // Human-readable location (e.g., "Cúcuta, Colombia")
+  pushEndpoint  String?   // Web Push subscription endpoint
+  pushP256dh    String?   // Web Push encryption key (p256dh)
+  pushAuth      String?   // Web Push authentication key
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  kyc           KYCVerification?
+  freelancerProfile FreelancerProfile?
+  corporateProfile   CorporateProfile?
+  serviceTickets     ServiceTicket[]     @relation("ClientTickets")
+  bids               Bid[]
+  wallet             Wallet?
+  payments           Payment[]
+  sentMessages       ChatMessage[]     @relation("SentMessages")
+  chatRooms          ChatRoomMember[]
+  reviewsGiven       Review[]            @relation("ReviewGiven")
+  reviewsReceived    Review[]            @relation("ReviewReceived")
+  jobPostings        JobPosting[]
+  jobApplications    JobApplication[]
+
+  @@index([role])
+  @@index([latitude, longitude])
+  @@map("users")
+}
+
+// ============================================================================
+// MODULE A: KYC & Security (El Muro Transaccional)
+// ============================================================================
+
+model KYCVerification {
+  id                String    @id @default(cuid())
+  userId            String    @unique
+  status            String    @default("PENDING") // PENDING | IN_REVIEW | APPROVED | REJECTED
+  documentType      String?   // CC | CE | Passport
+  documentNumber    String?
+  documentFrontUrl  String?   // OCR - Front of ID
+  documentBackUrl   String?   // OCR - Back of ID
+  livenessVideoUrl  String?   // Liveness Detection video
+  livenessPhotoUrl  String?   // Liveness Detection photo
+  biometricMatch    Float?    // Percentage 0-100
+  ocrExtractedData  String?   // JSON: extracted text from OCR
+  reviewedBy        String?
+  rejectionReason   String?
+  submittedAt       DateTime?
+  reviewedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("kyc_verifications")
+}
+
+// ============================================================================
+// MODULE B: Escaparate y Directorio
+// ============================================================================
+
+model FreelancerProfile {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  headline        String?   // "Electricista certificado con 5 años de experiencia"
+  bio             String?
+  skills          String    // JSON array: ["electricidad", "plomeria", ...]
+  hourlyRate      Float?
+  rating          Float     @default(0) // 0-5 average
+  totalReviews    Int       @default(0)
+  totalJobs       Int       @default(0)
+  availability    String    @default("AVAILABLE") // AVAILABLE | BUSY | UNAVAILABLE
+  portfolioUrls   String?   // JSON array of portfolio URLs
+  certifications  String?   // JSON array
+  isVerified      Boolean   @default(false) // KYC verified
+  latitude        Float?
+  longitude       Float?
+  serviceRadius   Int       @default(10) // km
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bids            Bid[]
+
+  @@index([isVerified, latitude, longitude])
+  @@map("freelancer_profiles")
+}
+
+model CorporateProfile {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  companyName     String
+  taxId           String?   // NIT / RIF
+  industry        String?
+  companySize     String?   // 1-10 | 11-50 | 51-200 | 200+
+  website         String?
+  description     String?
+  logoUrl         String?
+  isVerified      Boolean   @default(false)
+  latitude        Float?
+  longitude       Float?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("corporate_profiles")
+}
+
+// ============================================================================
+// MODULE C: Marketplace Inverso (Licitación Geoespacial)
+// ============================================================================
+
+model ServiceTicket {
+  id              String    @id @default(cuid())
+  clientId        String
+  title           String    // "Reparación de nevera"
+  description     String    // Detailed description
+  category        String    // "electricidad" | "plomeria" | "construccion" etc.
+  urgency         String    @default("NORMAL") // LOW | NORMAL | HIGH | URGENT
+  status          String    @default("OPEN") // OPEN | IN_PROGRESS | BIDDING_CLOSED | AWARDED | COMPLETED | CANCELLED
+  latitude        Float
+  longitude       Float
+  locationName    String?   // "Cúcuta, Av. 5 #12-34"
+  budgetMin       Float?    // Client's budget range
+  budgetMax       Float?
+  maxBids         Int       @default(5) // Max 3-5 cotizaciones
+  currentBidCount Int       @default(0)
+  mediaUrls       String?   // JSON array of media (video/image URLs)
+  awardedBidId    String?   @unique
+  completedAt     DateTime?
+  expiresAt       DateTime? // Auto-close after 24h if no bids
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  client          User      @relation("ClientTickets", fields: [clientId], references: [id])
+  bids            Bid[]
+  awardedBid      Bid?      @relation("AwardedBid", fields: [awardedBidId], references: [id])
+  chatRoom        ChatRoom?
+  reviews         Review[]
+  payments        Payment[]
+
+  @@index([status, category])
+  @@index([latitude, longitude])
+  @@index([clientId])
+  @@map("service_tickets")
+}
+
+model Bid {
+  id              String    @id @default(cuid())
+  ticketId        String
+  freelancerId    String
+  freelancerProfileId String
+  amount          Float     // Quoted price
+  description     String    // "Incluye repuestos y mano de obra"
+  estimatedHours  Float?
+  estimatedDays   Int?
+  status          String    @default("PENDING") // PENDING | ACCEPTED | REJECTED
+  submittedAt     DateTime  @default(now())
+  reviewedAt      DateTime?
+
+  ticket          ServiceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  freelancer      User          @relation(fields: [freelancerId], references: [id])
+  freelancerProfile FreelancerProfile @relation(fields: [freelancerProfileId], references: [id])
+  awardedTicket    ServiceTicket? @relation("AwardedBid")
+  payments        Payment[]
+
+  @@index([ticketId, status])
+  @@index([freelancerId])
+  @@map("bids")
+}
+
+// ============================================================================
+// MODULE D: Economía de Créditos y Transaccionalidad
+// ============================================================================
+
+model Payment {
+  id                      String    @id @default(cuid())
+  userId                  String
+  stripePaymentIntentId   String    @unique
+  stripeCheckoutSessionId String?
+  amount                  Float
+  currency                String    @default("cop")
+  status                  String    @default("PENDING") // PENDING | PROCESSING | SUCCEEDED | FAILED | CANCELED
+  flow                    String    // CREDIT_PURCHASE | ESCROW_HOLD | ESCROW_RELEASE
+  walletId                String?
+  ticketId                String?
+  bidId                   String?
+  creditsAmount           Int?      // Credits to add (for CREDIT_PURCHASE flow)
+  metadata                String?   // JSON: additional data
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wallet                  Wallet?   @relation(fields: [walletId], references: [id], onDelete: SetNull)
+  ticket                  ServiceTicket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  bid                     Bid?      @relation(fields: [bidId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([stripePaymentIntentId])
+  @@index([walletId])
+  @@index([ticketId])
+  @@index([bidId])
+  @@map("payments")
+}
+
+model Wallet {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  balance         Float     @default(0) // Available credits
+  totalEarned     Float     @default(0)
+  totalSpent      Float     @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions    CreditTransaction[]
+  escrowTransactions EscrowTransaction[]
+  payments         Payment[]
+
+  @@map("wallets")
+}
+
+model CreditTransaction {
+  id              String    @id @default(cuid())
+  walletId        String
+  type            String    // CREDIT_PURCHASE | BID_PLACED | SERVICE_PAYMENT | REFUND | BONUS
+  amount          Float
+  description     String
+  referenceId     String?   // ID of related entity (e.g., bid ID)
+  createdAt       DateTime  @default(now())
+
+  wallet          Wallet    @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([walletId, type])
+  @@map("credit_transactions")
+}
+
+model EscrowTransaction {
+  id              String    @id @default(cuid())
+  walletId        String
+  ticketId        String
+  bidId           String
+  amount          Float
+  status          String    @default("PENDING") // PENDING | HELD | RELEASED | REFUNDED
+  heldAt          DateTime?
+  releasedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  wallet          Wallet    @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("escrow_transactions")
+}
+
+// ============================================================================
+// MODULE E: Reviews
+// ============================================================================
+
+model Review {
+  id              String    @id @default(cuid())
+  ticketId        String
+  bidId           String?
+  reviewerId      String    // User who wrote the review (client)
+  revieweeId      String    // User being reviewed (freelancer)
+  rating          Int       // 1-5
+  comment         String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  reviewer        User      @relation("ReviewGiven", fields: [reviewerId], references: [id], onDelete: Cascade)
+  reviewee        User      @relation("ReviewReceived", fields: [revieweeId], references: [id], onDelete: Cascade)
+  ticket          ServiceTicket @relation(fields: [ticketId], references: [id])
+
+  @@unique([ticketId, reviewerId]) // One review per ticket per client
+  @@index([revieweeId, rating])
+  @@map("reviews")
+}
+
+// ============================================================================
+// MODULE F: Eje 2 — Busco Empleo (Jobs)
+// ============================================================================
+
+model JobPosting {
+  id              String    @id @default(cuid())
+  corporateId     String
+  title           String
+  description     String
+  salary          Float?
+  salaryType      String    @default("MONTHLY") // MONTHLY | BIWEEKLY | WEEKLY | HOURLY | PROJECT
+  location        String?
+  locationName    String?
+  latitude        Float?
+  longitude       Float?
+  category        String?
+  requiredSkills  String    @default("[]") // JSON array
+  status          String    @default("OPEN") // OPEN | CLOSED | FILLED
+  maxApplicants   Int       @default(50)
+  currentApplicantCount Int @default(0)
+  expiresAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  corporate       User      @relation(fields: [corporateId], references: [id])
+  applications    JobApplication[]
+
+  @@index([status, category])
+  @@index([corporateId])
+  @@map("job_postings")
+}
+
+model JobApplication {
+  id              String    @id @default(cuid())
+  jobPostingId    String
+  freelancerId    String
+  status          String    @default("SUBMITTED") // SUBMITTED | INTERVIEWED | REJECTED | HIRED
+  coverLetter     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  jobPosting      JobPosting @relation(fields: [jobPostingId], references: [id], onDelete: Cascade)
+  freelancer      User      @relation(fields: [freelancerId], references: [id])
+
+  @@unique([jobPostingId, freelancerId]) // One application per job per freelancer
+  @@index([freelancerId, status])
+  @@map("job_applications")
+}
+
+// ============================================================================
+// CHAT & NOTIFICATIONS
+// ============================================================================
+
+model ChatRoom {
+  id              String    @id @default(cuid())
+  ticketId        String    @unique
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  ticket          ServiceTicket @relation(fields: [ticketId], references: [id])
+  members         ChatRoomMember[]
+  messages        ChatMessage[]
+
+  @@map("chat_rooms")
+}
+
+model ChatRoomMember {
+  id              String    @id @default(cuid())
+  roomId          String
+  userId          String
+  joinedAt        DateTime  @default(now())
+
+  room            ChatRoom  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user            User      @relation(fields: [userId], references: [id])
+
+  @@unique([roomId, userId])
+  @@map("chat_room_members")
+}
+
+model ChatMessage {
+  id              String    @id @default(cuid())
+  roomId          String
+  senderId        String
+  content         String
+  messageType     String    @default("TEXT") // TEXT | IMAGE | FILE | SYSTEM
+  isRead          Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+
+  room            ChatRoom  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  sender          User      @relation("SentMessages", fields: [senderId], references: [id])
+
+  @@index([roomId, createdAt])
+  @@map("chat_messages")
+}
+
+// ============================================================================
+// NOTIFICATIONS
+// ============================================================================
+
+model Notification {
+  id              String    @id @default(cuid())
+  userId          String
+  type            String    // TICKET_NEARBY | BID_RECEIVED | BID_ACCEPTED | PAYMENT_RECEIVED | KYC_STATUS
+  title           String
+  message         String
+  data            String?   // JSON payload
+  isRead          Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
